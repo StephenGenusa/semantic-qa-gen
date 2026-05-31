@@ -73,7 +73,7 @@ pip install semantic-qa-gen[full]
 pip install semantic-qa-gen[dev]
 ```
 
-> **A note on LLM providers:** You do **not** need a provider-specific extra to use hosted or local OpenAI-compatible APIs. The library communicates with them directly over its built-in HTTP client, so OpenAI, Azure OpenAI, OpenRouter, and local servers all work with the core install. The `[openai]` extra only installs the official `openai` SDK, which SemanticQAGen itself does not use — install it only if *your own* code depends on that SDK.
+> **A note on LLM providers:** You do **not** need a provider-specific extra to use hosted or local OpenAI-compatible APIs. The library communicates with them directly over its built-in HTTP client, so OpenAI, Azure OpenAI, OpenRouter, and local servers all work with the core install.
 
 ### System Dependencies
 
