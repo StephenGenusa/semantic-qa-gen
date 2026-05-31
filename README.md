@@ -280,7 +280,7 @@ config = {
     "llm_services": {
         "local": {
             "enabled": True,
-            "url": "http://localhost:11434/api",
+            "url": "http://localhost:11434",
             "model": "mistral:7b",
             "preferred_tasks": ["validation"]
         },
@@ -427,105 +427,112 @@ Comprehensive statistics about generated questions, including category distribut
             └── project.py
 ```
 
+### Runtime Project Layout
+
+Separately from the package source above, SemanticQAGen can manage a **QAGenProject** working directory — created by `semantic-qa-gen create-project` or by passing `project_path=` to the constructor. Relative input, output, checkpoint, and config paths are resolved against this directory:
+
+```
+QAGenProject/
+├── config/        # Configuration files (system.yaml by default)
+├── prompts/       # Optional project-local prompt template overrides
+├── input/         # Place source documents here
+├── output/        # Generated Q&A files are written here
+├── checkpoints/   # Checkpoint files for resumable runs
+├── logs/          # Log files
+└── temp/          # Temporary working files
+```
+
+If no project is supplied, the library uses the current working directory and only auto-creates a `QAGenProject` scaffold when neither a config file nor a config dictionary is provided.
+
 ## Architecture
 
 SemanticQAGen implements a modular pipeline architecture with clearly defined components and interfaces:
 
 ```
-                              ARCHITECTURE OVERVIEW
-┌───────────────────────────────────────────────────────────────────────────────┐
-│                                                                               │
-│                       ┌─────────────────────────────────┐                     │
-│                       │       SemanticQAGen Class       │                     │
-│                       │      (Main User Interface)      │                     │
-│                       └─────────────┬───────────────────┘                     │
-│                                     │                                         │
-│                                     ▼                                         │
-│           ┌────────────────────────────────────────────────────┐              │
-│           │              SemanticPipeline Orchestrator         │              │
-│           └┬────────────────┬───────────────────┬─────────────┬┘              │
-│            │                │                   │             │               │
-│  ┌─────────▼──────────┐     │    ┌──────────────▼───────────┐ │               │
-│  │  Document Manager  │     │    │   Chunking & Analysis    │ │               │
-│  └┬────────────────┬──┘     │    └┬─────────────────────┬───┘ │               │
-│   │                │        │     │                     │     │               │
-│┌──▼───────┐   ┌────▼────┐   │  ┌──▼───────┐       ┌────▼────┐ │               │
-││ Document │   │Document │   │  │ Chunking │       │Semantic │ │               │
-││ Loaders  │   │Processor│   │  │ Engine   │       │Analyzer │ │               │
-│└──────────┘   └─────────┘   │  └──────────┘       └─────────┘ │               │
-│                             │                                 │               │
-│      ┌─────────────────────────────────────────────────┐      │               │
-│      │               LLM Service Router                │      │               │
-│      │                                                 │      │               │
-│      │  ┌────────────────┐         ┌────────────────┐  │      │               │
-│      │  │ Remote LLM     │         │ Local LLM      │  │      │               │
-│      │  │ (OpenAI, etc.) │         │ (Ollama, etc.) │  │      │               │
-│      │  └────────────────┘         └────────────────┘  │      │               │
-│      └─────────────────────────────────────────────────┘      │               │
-│                             │                                 │               │
-│  ┌────────────────────────┐ │ ┌───────────────────────────────▼────────┐      │
-│  │  Question Generator    │ │ │         Validation Engine              │      │
-│  │                        │◄┼─┼────┐                                   │      │
-│  │  ┌──────────────────┐  │ │ │    │                                   │      │
-│  │  │Category: Factual │  │ │ │    │  ┌─────────────┐                  │      │
-│  │  └──────────────────┘  │ │ │    ├─►│ Traditional │                  │      │
-│  │  ┌──────────────────┐  │ │ │    │  │ Validators  │                  │      │
-│  │  │Cat: Inferential  │  │ │ │    │  └─────────────┘                  │      │
-│  │  └──────────────────┘  │ │ │    │                                   │      │
-│  │  ┌──────────────────┐  │ │ │    │                                   │      │
-│  │  │Cat: Conceptual   │  │ │ │    │                                   │      │
-│  │  └──────────────────┘  │ │ │    │                                   │      │
-│  └─────────┬──────────────┘ │ │    │                                   │      │
-│            │                │ │    │                                   │      │
-│            └────────────────┼─┼────┘                                   │      │
-│                             │ └───────────────────────────────────────┬┘      │
-│                             │                                         │       │
-│                             │                                         │       │
-│          ┌──────────────────▼─────────────────────┐                   │       │
-│          │           Output Formatter             │                   │       │
-│          │                                        │                   │       │
-│          │  ┌─────────────┐    ┌────────────────┐ │                   │       │
-│          │  │ JSON Adapter│    │  CSV Adapter   │ │                   │       │
-│          │  └─────────────┘    └────────────────┘ │                   │       │
-│          └────────────────────────────────────────┘                   │       │
-│                             │                                         │       │
-│           ┌─────────────────▼────────────────────┐                    │       │
-│           │           Output Results             │                    │       │
-│           │  • Questions & Answers               │                    │       │
-│           │  • Document Metadata                 │                    │       │
-│           │  • Statistics                        │                    │       │
-│           └──────────────────────────────────────┘                    │       │
-│                                                                       │       │
-│                      ┌─────────────────────────────┐                  │       │
-│                      │     Checkpoint Manager      │◄─────────────────┘       │
-│                      │   (Resume Capabilities)     │                          │
-│                      └─────────────────────────────┘                          │
-│                                                                               │
-│                      ┌─────────────────────────────┐                          │
-│                      │     Progress Reporter       │                          │
-│                      │   (Processing Feedback)     │                          │
-│                      └─────────────────────────────┘                          │
-└───────────────────────────────────────────────────────────────────────────────┘
+                               ARCHITECTURE OVERVIEW
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                          ┌─────────────────────────────┐                          │
+│                          │       SemanticQAGen         │   Main user interface    │
+│                          │  (sync + async entrypoints) │   (process_document,     │
+│                          └──────────────┬──────────────┘    save_questions, ...)  │
+│                                         │                                         │
+│                                         ▼                                         │
+│                          ┌─────────────────────────────┐                          │
+│                          │      SemanticPipeline       │   Orchestrates the       │
+│                          │        (orchestrator)       │   staged workflow        │
+│                          └──────────────┬──────────────┘                          │
+│                                         │                                         │
+│   STAGE 1           ┌──────────────────▼──────────────────┐                       │
+│   Load + sectionize │   DocumentProcessor + Loaders       │                       │
+│                     │   (TXT · Markdown · PDF · DOCX)     │                       │
+│                     └──────────────────┬──────────────────┘                       │
+│   STAGE 2           ┌──────────────────▼──────────────────┐                       │
+│   Chunk             │            ChunkingEngine           │                       │
+│                     │   (semantic · fixed_size strategies)│                       │
+│                     └──────────────────┬──────────────────┘                       │
+│   STAGE 3           ┌──────────────────▼──────────────────┐   ┌───────────────┐   │
+│   Analyze (per      │           SemanticAnalyzer          │──▶│               │   │
+│   chunk, batched)   │   density · coherence · concepts    │   │               │   │
+│                     └──────────────────┬──────────────────┘   │  TaskRouter   │   │
+│   STAGE 4           ┌──────────────────▼──────────────────┐   │      +        │   │ 
+│   Generate +        │          QuestionProcessor          │◀─▶│ PromptManager │   │ 
+│   validate +        │  ┌───────────────────────────────┐  │   │               │   │
+│   repair            │  │ 1. QuestionGenerator          │  │   │ routes tasks  │   │
+│   (per chunk, in    │  │    (factual·inferential·      │  │   │ to services:  │   │
+│    concurrency      │  │     conceptual + custom)      │  │   │ ┌───────────┐ │   │
+│    waves)           │  └──────────────┬────────────────┘  │   │ │ Remote    │ │   │
+│                     │  ┌──────────────▼────────────────┐  │   │ │ LLM       │ │   │
+│                     │  │ 2. ValidationEngine           │  │   │ │ (OpenAI,  │ │   │
+│                     │  │    • leak filter (no LLM)     │  │   │ │  Azure,   │ │   │
+│                     │  │    • faithfulness:            │  │   │ │  OpenRtr) │ │   │
+│                     │  │        factual + completeness │  │   │ └───────────┘ │   │
+│                     │  │    • standalone judge         │  │   │ ┌───────────┐ │   │
+│                     │  │    • diversity (no LLM)       │  │   │ │ Local LLM │ │   │
+│                     │  └──────────────┬────────────────┘  │   │ │ (Ollama,  │ │   │
+│                     │  ┌──────────────▼────────────────┐  │   │ │  LM Studio│ │   │
+│                     │  │ 3. Decontextualizer (repair)  │  │   │ │  …)       │ │   │
+│                     │  │    rewrite → re-validate →    │  │   │ └───────────┘ │   │
+│                     │  │    keep-better-of-two merge   │  │   └───────────────┘   │
+│                     │  └───────────────────────────────┘  │                       │
+│                     └──────────────────┬──────────────────┘                       │
+│   STAGE 5           ┌──────────────────▼──────────────────┐                       │
+│   Format + save     │           OutputFormatter           │                       │
+│                     │   ┌────────┐ ┌────────┐ ┌─────────┐ │                       │
+│                     │   │  JSON  │ │  CSV   │ │  JSONL  │ │                       │
+│                     │   └────────┘ └────────┘ └─────────┘ │                       │
+│                     └──────────────────┬──────────────────┘                       │
+│                          ┌─────────────▼────────────────┐                         │
+│                          │        Output Results        │  • Questions & answers  │
+│                          │                              │  • Document metadata    │
+│                          └──────────────────────────────┘  • Statistics           │
+│                                                                                   │
+│   Cross-cutting:   ┌──────────────────────┐   ┌──────────────────────┐            │
+│                    │  CheckpointManager   │   │   ProgressReporter   │            │
+│                    │  (save / resume)     │   │  (console feedback)  │            │
+│                    └──────────────────────┘   └──────────────────────┘            │
+└───────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Core Components
 
-1. **Document Processor**: Handles document loading and preprocessing
-2. **Chunking Engine**: Splits documents into semantically coherent chunks
-3. **Semantic Analyzer**: Evaluates information density and question potential
-4. **Question Generator**: Creates diverse questions based on content analysis
-5. **Validation Engine**: Ensures question quality and diversity
-6. **Output Formatter**: Formats and exports the generated Q&A pairs
+1. **Document Processor & Loaders**: Load documents (TXT, Markdown, PDF, DOCX) and split them into structural sections.
+2. **Chunking Engine**: Splits documents into semantically coherent chunks using the configured strategy (`semantic` or `fixed_size`).
+3. **Semantic Analyzer**: Evaluates each chunk for information density, topic coherence, and key concepts to guide generation.
+4. **Task Router & Prompt Manager**: Route each task (analysis, generation, validation) to the preferred LLM service and supply the matching prompt templates.
+5. **Question Generator**: Creates diverse questions across cognitive categories based on the chunk analysis.
+6. **Validation Engine**: Runs the deterministic leak filter plus the faithfulness (factual accuracy + completeness), standalone, and diversity validators, and aggregates a single verdict per question.
+7. **Decontextualizer**: An optional repair stage that rewrites flagged or non-standalone questions and re-validates them, keeping the better of the original and the rewrite.
+8. **Question Processor**: Orchestrates generation → validation → repair for each chunk and produces the per-chunk statistics.
+9. **Output Formatter**: Formats and exports the surviving Q&A pairs as JSON, CSV, or JSONL.
+10. **Checkpoint Manager & Progress Reporter**: Cross-cutting services for resumable processing and progress feedback.
 
 ### Processing Pipeline
 
 ```
-Document → Chunks → Analysis → Questions → Validation → Output
+Document → Sections → Chunks → Analysis → (Generate → Validate → Repair) → Output
 ```
 
-The pipeline implements a two-phase approach:
-1. **Analysis Phase**: Document is processed, chunked, and analyzed for content quality
-2. **Generation Phase**: Questions are generated, validated, and formatted based on analysis
+Internally the pipeline runs five ordered stages, each tracked for timing and progress: **Loading** (load the document and extract sections), **Chunking**, **Analysis** (chunks analyzed concurrently in batches), **Question Generation** (each chunk's questions are generated, validated, and optionally repaired, with chunks processed in concurrency-sized waves), and **Completion** (final statistics, checkpoint, and result assembly). Checkpoints are loaded before chunking when enabled and saved at the configured interval, so an interrupted run resumes from the last completed wave of chunks.
 
 ---
 
@@ -566,23 +573,28 @@ chunking:
   min_chunk_size: 500
   max_chunk_size: 2500
 
-# LLM services configuration
+# LLM services configuration.
+# Define 'local', 'remote', or both. A task may be preferred by only one
+# service — the same task cannot appear in both 'preferred_tasks' lists.
 llm_services:
   local:
     enabled: true
-    url: "http://localhost:11434/api"
+    # Base URL of an OpenAI-compatible local server (Ollama, LM Studio, etc.).
+    url: "http://localhost:11434"
     model: "mistral:7b"
     preferred_tasks: [validation]
     timeout: 60
   remote:
     enabled: true
-    provider: openai
+    provider: openai          # openai | azure | openrouter | anthropic | ...
     model: gpt-4o
     api_key: ${OPENAI_API_KEY}
+    # api_base: "..."         # required for Azure and some other providers
     preferred_tasks: [analysis, generation]
     timeout: 120
-    rate_limit_tokens: 90000
-    rate_limit_requests: 100
+    max_retries: 3            # retries on transient errors
+    initial_delay: 1.0        # seconds before the first retry
+    max_delay: 60.0           # cap on exponential backoff
 
 # Question generation settings
 question_generation:
@@ -599,7 +611,11 @@ question_generation:
       min_questions: 1
       weight: 1.5
 
-# Validation settings
+# Validation settings.
+# A deterministic leak filter always runs first (no LLM). The validators below
+# are the faithfulness pair (factual_accuracy + answer_completeness), the
+# 'standalone' judge — configured here under 'question_clarity' — and a
+# diversity check. A question must pass all enabled validators to be kept.
 validation:
   factual_accuracy:
     enabled: true
@@ -607,12 +623,21 @@ validation:
   answer_completeness:
     enabled: true
     threshold: 0.7
-  question_clarity:
+  question_clarity:        # controls the source-free 'standalone' judge
     enabled: true
     threshold: 0.7
   diversity:
     enabled: true
-    threshold: 0.85
+    threshold: 0.85        # similarity above which a near-duplicate is rejected
+
+# Decontextualization (repair) settings.
+# When enabled, questions that the leak filter only FLAGged or that failed the
+# standalone judge are rewritten and re-validated; the better of the original
+# and the rewrite is kept.
+decontextualization:
+  enabled: true
+  max_attempts: 1          # rewrite attempts per question (1-3)
+  mode: rewrite            # 'rewrite' (single-pass); 'qa_rewrite' reserved
 
 # Processing settings
 processing:
@@ -674,10 +699,28 @@ class SemanticQAGen:
     def process_document(self, document_path: str) -> Dict[str, Any]:
         """
         Process a document to generate question-answer pairs.
-        
+
         Args:
-            document_path: Path to the document file.
-            
+            document_path: Path to the document. May be absolute or relative
+                to the project's input directory.
+
+        Returns:
+            Dictionary containing questions, statistics, and metadata.
+
+        Raises:
+            RuntimeError: If called from within a running event loop (e.g.
+                Jupyter, FastAPI). Use `process_document_async` instead.
+        """
+
+    async def process_document_async(self, document_path: str) -> Dict[str, Any]:
+        """
+        Async variant of `process_document`. Use this when calling from inside
+        an existing event loop (Jupyter, FastAPI, etc.).
+
+        Args:
+            document_path: Path to the document. May be absolute or relative
+                to the project's input directory.
+
         Returns:
             Dictionary containing questions, statistics, and metadata.
         """
@@ -732,14 +775,16 @@ SemanticQAGen provides a command-line interface:
 ### Main Commands
 
 ```
-semantic-qa-gen process <document> [-o OUTPUT] [-f {json,csv,jsonl}] [-c CONFIG] [-v]
+semantic-qa-gen process <document> [-o OUTPUT] [-f {json,csv}] [-c CONFIG] [-p PROJECT] [-v]
 semantic-qa-gen create-project [path]
-semantic-qa-gen init-config <output> [-i]
+semantic-qa-gen init-config [output] [-i] [-p PROJECT]
 semantic-qa-gen interactive
 semantic-qa-gen formats
 semantic-qa-gen info
 semantic-qa-gen version
 ```
+
+> **Note:** The `process` command's `-f/--format` flag accepts `json` and `csv`. JSONL output is fully supported, but is selected via the configuration (`output.format: jsonl`) or the `format_name` argument of `save_questions()` rather than this flag.
 
 ### Command Details
 
@@ -747,7 +792,7 @@ semantic-qa-gen version
 process             Process a document and generate questions
   document          Path to the document file
   -o, --output      Path for output file
-  -f, --format      Output format (json, csv, jsonl)
+  -f, --format      Output format (json, csv); defaults to config
   -c, --config      Path to config file
   -p, --project     Path to QAGenProject directory
   -v, --verbose     Enable verbose output
@@ -756,7 +801,8 @@ create-project      Create a new QAGenProject structure
   path              Path for the new project (default: current directory)
 
 init-config         Create a default configuration file
-  output            Path for the config file
+  output            Path for the config file. Optional when --project is given,
+                    in which case it defaults to <project>/config/system.yaml
   -i, --interactive Create config interactively
   -p, --project     Path to QAGenProject directory
 
@@ -835,7 +881,7 @@ config = {
     "llm_services": {
         "local": {
             "enabled": True,
-            "url": "http://localhost:11434/api",
+            "url": "http://localhost:11434",
             "model": "mistral:7b",
             "preferred_tasks": ["validation"]
         },
@@ -1089,7 +1135,7 @@ config = {
 config = {
     "llm_services": {
         "local": {
-            "url": "http://localhost:11434/api",  # Verify URL
+            "url": "http://localhost:11434",  # Verify URL
             "timeout": 120  # Increase timeout
         }
     }
